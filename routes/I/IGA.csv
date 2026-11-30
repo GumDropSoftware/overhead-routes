@@ -1,5 +1,4 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
-IGA451,EGNV,EDFH,1,2026-11-22,22:49
 IGA452,EDFH,KGSP,1,2026-11-23,01:56
 IGA603,KGSP,EGPK,1,2026-11-24,04:12
 IGA611,LFPG,EPKT,1,2026-11-28,07:59
