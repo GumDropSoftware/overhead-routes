@@ -1,8 +1,8 @@
 {
- "date": "2026-11-30",
- "flights": 51701,
- "answered": 48165,
- "right": 47536,
- "wrong": 629,
- "missing": 3536
+ "date": "2026-12-01",
+ "flights": 48243,
+ "answered": 43768,
+ "right": 43103,
+ "wrong": 665,
+ "missing": 4475
 }

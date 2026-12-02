@@ -1,0 +1,5 @@
+callsign,origin,destination,days_seen,last_seen,takeoff_utc
+CCG692,CYBG,CYMX,1,2026-12-01,19:26
+CCG692,CYMX,CYBG,1,2026-12-01,18:07
+CCG692,CYMX,CYOW,1,2026-12-01,21:25
+CCG692,CYOW,CYMX,1,2026-12-01,16:54
