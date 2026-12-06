@@ -326,8 +326,8 @@ class Landing(Sandbox):
         self.assertNotIn("a1b2c6", legs)  # military
 
 
-class PublishWeek(Sandbox):
-    """publish_week end to end, against a bare repo standing in for GitHub."""
+class Remote(Sandbox):
+    """A bare repo standing in for GitHub, with the route list of DAY published to it."""
 
     def setUp(self):
         super().setUp()
@@ -362,6 +362,10 @@ class PublishWeek(Sandbox):
 
     def remote_latest(self):
         return json.loads(self.remote_git("show", "main:latest.json"))
+
+
+class PublishWeek(Remote):
+    """publish_week end to end."""
 
     def test_publishes_one_parentless_commit_and_names_it(self):
         r.publish_week(DAY)
@@ -441,6 +445,81 @@ class PublishWeek(Sandbox):
         self.assertTrue(r.week_due({"week": {"to": "2026-12-03"}}, DAY))
         self.assertFalse(r.week_due({"week": {"to": "2026-12-04"}}, DAY))
         self.assertFalse(r.week_due({}, DAY + timedelta(days=1)))  # no legs for it
+
+    def test_a_week_named_but_never_committed_is_committed_next_time(self):
+        out = os.path.join(r.WORK, "week-out")
+        week = r.write_week(DAY, out)
+        commit = r.commit_week(out, week)
+        path = os.path.join(self.root, "latest.json")
+        r.write_json(path, {**r.read_json(path), "week": {"commit": commit, **week}})  # the run died here
+        self.assertTrue(r.week_due(r.committed_latest(), DAY))
+        r.publish_week(DAY)
+        self.assertEqual(self.remote_latest()["week"], {"commit": commit, **week})
+        self.assertEqual(run_git("-C", self.root, "status", "--porcelain"), "")
+
+
+class Nightly(Remote):
+    """nightly() itself: the order of its steps, the retry and the purge. Nothing to download: the legs are there."""
+
+    def setUp(self):
+        super().setUp()
+        self.legs(DAY - timedelta(days=7), [])
+        self.write("stats.json", "{}\n")
+        self.publish_routes(DAY - timedelta(days=1))  # last night's routes are what's out
+        saved = r.process_day, r.cdn_latest
+        self.addCleanup(self.restore_stubs, saved)
+        self.purges, self.cdn = 0, None
+        r.process_day = self.no_download
+        r.purge_latest = self.purge
+        r.cdn_latest = lambda: self.cdn
+
+    @staticmethod
+    def restore_stubs(saved):
+        r.process_day, r.cdn_latest = saved
+
+    @staticmethod
+    def no_download(day, source=None):
+        raise AssertionError(f"process_day({day}) called: its legs are there")
+
+    def purge(self):
+        self.purges += 1
+
+    def subjects(self):
+        return self.remote_git("log", "--format=%s", "main").splitlines()
+
+    def test_routes_then_the_week_then_one_purge(self):
+        r.nightly(DAY)
+        subjects = self.subjects()
+        self.assertEqual(subjects[:3], ["latest.json: week 2026-11-28 to 2026-12-04", "latest.json: 2026-12-04",
+                                        "Routes for 2026-12-04"])
+        self.assertEqual(self.purges, 1)
+        latest = self.remote_latest()
+        self.assertEqual(latest["week"]["commit"], self.remote_git("rev-parse", "refs/heads/week"))
+        self.assertEqual(run_git("-C", self.root, "status", "--porcelain"), "")
+        # The day's later runs: nothing to publish; they purge only if jsDelivr still serves an older latest.json.
+        self.cdn = latest
+        r.nightly(DAY)
+        self.assertEqual(self.purges, 1)
+        self.cdn = {**latest, "week": None}
+        r.nightly(DAY)
+        self.assertEqual(self.purges, 2)
+        self.assertEqual(self.subjects(), subjects)
+
+    def test_a_failed_week_leaves_the_routes_out_and_the_next_run_retries_it(self):
+        hook = os.path.join(self.remote, "hooks", "pre-receive")
+        with open(hook, "w") as f:
+            f.write('#!/bin/sh\nwhile read old new ref; do [ "$ref" = refs/heads/week ] && exit 1; done\nexit 0\n')
+        os.chmod(hook, 0o755)
+        with self.assertRaises(SystemExit) as failure:
+            r.nightly(DAY)
+        self.assertIn("route list is published", str(failure.exception))
+        self.assertEqual(self.subjects()[:2], ["latest.json: 2026-12-04", "Routes for 2026-12-04"])
+        self.assertNotIn("week", self.remote_latest())
+        self.assertEqual(self.purges, 1)  # the routes still get theirs
+        os.remove(hook)
+        r.nightly(DAY)
+        self.assertEqual(self.subjects()[0], "latest.json: week 2026-11-28 to 2026-12-04")
+        self.assertEqual(self.purges, 2)
 
 
 if __name__ == "__main__":

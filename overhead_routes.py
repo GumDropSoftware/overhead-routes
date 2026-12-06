@@ -484,7 +484,8 @@ def build_table(days):
     return table
 
 
-def write_table(day, out=ROOT, caution=None):
+def write_table(day, out=None, caution=None):
+    out = out or ROOT
     table = build_table([day - timedelta(days=n) for n in range(WINDOW)])
     by_airline = defaultdict(list)
     for (callsign, origin), destinations in table.items():
@@ -535,7 +536,7 @@ def accuracy_drop(day):
     dates (Southwest does). Needs five earlier grades to compare against."""
     def wrong_rate(d):
         g = read_json(day_path("grades", d, "json"))
-        return g["wrong (most days)"] / g["answered"] if g and g.get("answered") else None
+        return g.get("wrong (most days)", 0) / g["answered"] if g and g.get("answered") else None
     now = wrong_rate(day)
     history = sorted(r for r in (wrong_rate(day - timedelta(days=n)) for n in range(1, 15)) if r is not None)
     if now is None or len(history) < 5:
@@ -626,18 +627,39 @@ def git(*args):
     return subprocess.run(["git", "-C", ROOT, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def push():
+def push(purge=True):
     git("push", "-q", "origin", "HEAD:main")
-    purge_latest()
+    if purge:
+        purge_latest()
 
 
 def purge_latest():
-    # latest.json is the one file phones read at @main; everything else they read at the commit it names.
+    # latest.json is the one file phones read at @main; everything else they read at the commit it names. jsDelivr
+    # rate-limits purges: one a run (nightly's), not one a push.
     try:
         purge = urllib.request.Request(f"https://purge.jsdelivr.net/gh/{REPO}@main/latest.json", headers=UA)
         urllib.request.urlopen(purge, timeout=30).read()
     except Exception as error:  # noqa: BLE001 — jsDelivr refreshes @main within 12 h by itself
         log(f"jsDelivr purge failed: {error}")
+
+
+def cdn_latest():
+    try:
+        request = urllib.request.Request(f"https://cdn.jsdelivr.net/gh/{REPO}@main/latest.json", headers=UA)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except Exception as error:  # noqa: BLE001
+        log(f"couldn't read jsDelivr's latest.json: {error}")
+        return None
+
+
+def purge_if_stale():
+    """A later run of the day: if jsDelivr still serves an older latest.json (a purge was dropped), purge again."""
+    served = cdn_latest()
+    if served is not None and served != committed_latest():
+        week_to = (served.get("week") or {}).get("to")
+        log(f"jsDelivr serves latest.json of {served.get('date')}, week to {week_to}: purging")
+        purge_latest()
 
 
 def staged_files():
@@ -651,7 +673,7 @@ def staged_files():
     return staged
 
 
-def publish(day):
+def publish(day, purge=True):
     """Two commits: the night's routes, then latest.json naming that commit."""
     git("add", "-A", "routes", "stats.json", "airlines-allow.txt")
     if staged_files():
@@ -663,7 +685,7 @@ def publish(day):
     git("add", "latest.json")
     staged_files()
     git("commit", "-q", "-m", f"latest.json: {day}")
-    push()
+    push(purge)
     log(f"published {day} at {latest['commit'][:7]}")
 
 
@@ -691,11 +713,16 @@ def nightly(day=None):
     git("rebase", "-q", "--autostash", "origin/main")  # code updates pushed from elsewhere; next run uses them
     if int(git("rev-list", "--count", "origin/main..HEAD") or 0):
         push()  # last run committed but couldn't push
-    latest = read_json(os.path.join(ROOT, "latest.json")) or {}
+    latest = committed_latest()
     if latest.get("date") == day.isoformat() and latest.get("commit"):
         log(f"{day} is already published")
         if week_due(latest, day):
-            publish_week_after_routes(day)  # an earlier run's week failed: the later runs of the day retry it
+            try:
+                publish_week_after_routes(day)  # an earlier run's week failed: the later runs of the day retry it
+            finally:
+                purge_latest()
+        else:
+            purge_if_stale()
         return
     for back in range(WINDOW, -1, -1):
         d = day - timedelta(days=back)
@@ -716,9 +743,12 @@ def nightly(day=None):
             "right": result.get("right (most days)", 0), "wrong": result.get("wrong (most days)", 0),
             "missing": result.get("missing", 0)})
     write_table(day, caution=caution_for(day) or accuracy_drop(day))
-    publish(day)
-    prune(day)
-    publish_week_after_routes(day)
+    publish(day, purge=False)
+    try:
+        prune(day)
+        publish_week_after_routes(day)
+    finally:
+        purge_latest()  # once, for the routes and the week alike
 
 
 # ---------------------------------------------------------------- each plane's week (the Pi, nightly, after the routes)
@@ -1022,7 +1052,15 @@ def push_week(commit, previous):
     week_git("update-ref", WEEK_BRANCH, commit)
     if len(refspecs) > 1:
         week_git("update-ref", WEEK_PREVIOUS, previous)
-    week_git("prune", "--expire=now")
+    week_git("gc", "-q", "--prune=now")  # packed objects too (a fetched week), not just loose ones
+
+
+def committed_latest():
+    """latest.json as last committed: a run that died before committing its week left the file ahead of it."""
+    try:
+        return json.loads(git("show", "HEAD:latest.json"))
+    except (subprocess.CalledProcessError, ValueError):
+        return {}
 
 
 def week_due(latest, day):
@@ -1030,10 +1068,11 @@ def week_due(latest, day):
 
 
 def publish_week(day):
-    """Publish each plane's week ending `day`, then name it in latest.json (a third small commit on main)."""
+    """Publish each plane's week ending `day`, then name it in latest.json (a third small commit on main). jsDelivr's
+    copy of latest.json is purged by the caller."""
     path = os.path.join(ROOT, "latest.json")
-    latest = read_json(path)
-    if not latest or latest.get("date") != day.isoformat() or not latest.get("commit"):
+    latest = committed_latest()
+    if latest.get("date") != day.isoformat() or not latest.get("commit"):
         raise SystemExit(f"week: publish the route list for {day} first")
     out = os.path.join(WORK, "week-out")
     week = write_week(day, out)
@@ -1041,6 +1080,7 @@ def publish_week(day):
     named = latest.get("week") or {}
     entry = {"commit": commit, "from": week["from"], "to": week["to"]}
     if named == entry:
+        write_json(path, latest)
         log(f"week {week['from']} to {week['to']} is already published at {commit[:7]}")
         return
     push_week(commit, named.get("commit"))
@@ -1049,7 +1089,7 @@ def publish_week(day):
     git("add", "latest.json")
     staged_files()
     git("commit", "-q", "-m", f"latest.json: week {week['from']} to {week['to']}")
-    push()
+    push(purge=False)
     log(f"published week {week['from']} to {week['to']} at {commit[:7]}")
 
 
