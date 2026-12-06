@@ -5,12 +5,13 @@ Where airline flights actually went, rebuilt every night from public flight hist
 
 Each night a small job reads the previous day's full flight history that [adsb.lol](https://adsb.lol) publishes on
 GitHub, finds every airline flight whose takeoff and landing were both heard, and keeps the last 7 days. For a flight
-number leaving a given airport, the table says where it went.
+number leaving a given airport, the table says where it went. The same flights are also published plane by plane
+(`week/`), so the app can say where and when a plane it shows took off.
 
 ## Files
 
-- **`latest.json`**: `{"date", "commit", "caution"}`. Read it at `@main`, then read everything else at `@<commit>`,
-  so every airline comes from the same night.
+- **`latest.json`**: `{"date", "commit", "caution", "week"}`. Read it at `@main`, then read everything else at
+  `@<commit>`, so every airline comes from the same night, and `week/` at `@<week.commit>`.
 - **`routes/{first letter}/{ICAO}.csv`**: one file per airline, for example `routes/D/DAL.csv`:
 
   ```
@@ -29,12 +30,34 @@ number leaving a given airport, the table says where it went.
 - **`caution`** in `latest.json`: `null`, or a reason the table may be less reliable for a few days.
   - `schedule-change`: from the last Sunday of March or October (airlines' season changes), for a week.
   - `accuracy-drop`: the nightly grade came out well below normal.
+- **`week`** in `latest.json`: `{"commit", "from", "to"}`, or absent. `from` and `to` are UTC days, inclusive; `to` is
+  the last complete day, normally yesterday. It can lag if a night's week didn't go out: check `to`.
+- **`week/{xx}.csv`** (at `@<week.commit>`, on the `week` branch): each plane's airline flights that ended between
+  `from` and `to`, plus the ones still in the air when `to` ended. `xx` is the last two characters of the plane's
+  ICAO hex; all 256 files are there, some maybe with only the header. About 60 KB each, 20 KB gzipped. For example
+  `week/c9.csv`:
+
+  ```
+  hex,callsign,origin,destination,takeoff,landing
+  a546c9,RPA4569,KIND,KBOS,1796415609,1796421915
+  a546c9,RPA4585,KBOS,,1796425824,
+  ```
+
+  - `hex`: the plane's ICAO address, 6 lowercase hex digits. Rows are sorted by hex, then takeoff.
+  - `callsign`, `origin`, `destination`: as in `routes/`. `destination` is empty for a flight still in the air when
+    the data ends.
+  - `takeoff`, `landing`: Unix seconds. `landing` is empty for a flight still in the air when the data ends. A flight
+    that landed on `from` may have taken off the day before.
+  - Ocean crossings with an unheard stretch in the middle are left out.
+  - The `week` branch is one commit, replaced every night (it would add ~6 MB a night to `main`'s history). The night
+    before's stays on `week-previous` for a day. Always go by `latest.json`.
 
 Through jsDelivr:
 
 ```
 https://cdn.jsdelivr.net/gh/GumDropSoftware/overhead-routes@main/latest.json
 https://cdn.jsdelivr.net/gh/GumDropSoftware/overhead-routes@<commit>/routes/D/DAL.csv
+https://cdn.jsdelivr.net/gh/GumDropSoftware/overhead-routes@<week.commit>/week/c9.csv
 ```
 
 ## What's in it, and what isn't
@@ -55,16 +78,21 @@ https://cdn.jsdelivr.net/gh/GumDropSoftware/overhead-routes@<commit>/routes/D/DA
 python3 overhead_routes.py nightly
 ```
 
-It needs only the Python standard library and `curl`. It streams the day's ~4 GB archive from GitHub without saving
-it, uses about 150 MB of memory, and takes a few minutes. Other commands are `day`, `table`, `grade`, `airlines` and
-`traces`; run it with no arguments to list them. One machine publishes, and only that one.
+It needs only the Python standard library, `curl` and `git`. It streams the day's ~4 GB archive from GitHub without
+saving it, uses about 150 MB of memory, and takes a few minutes. Once the route list is out it writes `week/`, commits
+it in a repo of its own (`work/week.git`) and force-pushes it to the `week` branch; if that fails, the route list stays
+as published and the day's next run tries again. Other commands are `day`, `table`, `week`, `grade`, `airlines` and
+`traces`; run it with no arguments to list them (`week` writes the files locally and publishes nothing). One machine
+publishes, and only that one.
+
+Tests: `python3 -I test_overhead_routes.py` (no network).
 
 ## Licenses
 
-- **Data** (`routes/`, `latest.json`, `stats.json`): [Open Database License 1.0](LICENSE-ODbL.txt). Contains information
-  from [adsb.lol](https://adsb.lol), which is made available under the ODbL. It's built from adsb.lol's daily history
-  ([globe_history_2026](https://github.com/adsblol/globe_history_2026)), which includes data from adsb.lol's feeders
-  and partners.
+- **Data** (`routes/`, `week/`, `latest.json`, `stats.json`): [Open Database License 1.0](LICENSE-ODbL.txt).
+  Contains information from [adsb.lol](https://adsb.lol), which is made available under the ODbL. It's built from
+  adsb.lol's daily history ([globe_history_2026](https://github.com/adsblol/globe_history_2026)), which includes data
+  from adsb.lol's feeders and partners. The `week` branch carries its own copy of the license.
 - **`airports.tsv`**: from [OurAirports](https://ourairports.com/data/) (public domain).
 - **`airlines-allow.txt`**: operator codes from VRS standing data (CC0).
 - **Code**: [MIT](LICENSE).

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Overhead's route list: where airline flights actually went, built each night from adsb.lol's public history.
 
-  overhead_routes.py nightly [YYYY-MM-DD]  what the Pi runs: catch up, grade, write and publish yesterday's table
+  overhead_routes.py nightly [YYYY-MM-DD]  what the Pi runs: catch up, grade, write and publish yesterday's table, then
+                                       each plane's week of flights
   overhead_routes.py airlines          refresh airlines-allow.txt (the operators VRS lists routes for: scheduled airlines)
   overhead_routes.py day YYYY-MM-DD    stream that day's archive from GitHub into work/legs/YYYY-MM-DD.csv.gz
   overhead_routes.py table YYYY-MM-DD [dir]  write routes/ and latest.json from the 7 days ending that day
+  overhead_routes.py week YYYY-MM-DD [dir]   write week/ (each plane's flights of the 7 days ending that day) into dir,
+                                       work/week-out by default; publishes nothing
   overhead_routes.py traces YYYY-MM-DD dir   save that day's track files for the planes in its flights (lab replays)
   overhead_routes.py grade YYYY-MM-DD  score the table of the 7 days before against that day's real flights
 
@@ -493,7 +496,13 @@ def write_table(day, out=ROOT, caution=None):
             writer.writerow(["callsign", "origin", "destination", "days_seen", "last_seen", "takeoff_utc"])
             writer.writerows(rows)
     total = sum(len(r) for r in by_airline.values())
-    write_json(os.path.join(out, "latest.json"), {"date": day.isoformat(), "commit": None, "caution": caution})
+    path = os.path.join(out, "latest.json")
+    latest = {"date": day.isoformat(), "commit": None, "caution": caution}
+    # The week's flights are published after the routes and may fail on their own: keep the last good ones named.
+    week = (read_json(path) or {}).get("week")
+    if week:
+        latest["week"] = week
+    write_json(path, latest)
     log(f"{total:,} rows for {len(by_airline):,} airlines")
 
 
@@ -610,6 +619,10 @@ def git(*args):
 
 def push():
     git("push", "-q", "origin", "HEAD:main")
+    purge_latest()
+
+
+def purge_latest():
     # latest.json is the one file phones read at @main; everything else they read at the commit it names.
     try:
         purge = urllib.request.Request(f"https://purge.jsdelivr.net/gh/{REPO}@main/latest.json", headers=UA)
@@ -619,8 +632,9 @@ def push():
 
 
 def staged_files():
-    """What's about to be committed. Only the route list itself may ever leave this machine: never keys, the work
-    folder (it names individual aircraft), or code changed by hand."""
+    """What's about to be committed. Only the route list itself may ever leave this machine on main: never keys, the
+    work folder (raw working data that names individual aircraft; each plane's week goes out separately, airline
+    flights only, on the week branch), or code changed by hand."""
     staged = git("diff", "--cached", "--name-only").splitlines()
     stray = [path for path in staged if not path.startswith("routes/") and path not in PUBLISHED]
     if stray:
@@ -644,7 +658,11 @@ def publish(day):
     log(f"published {day} at {latest['commit'][:7]}")
 
 
-def prune(day, keep_days=30):
+KEEP_DAYS = 30  # the grade reads 8 days of legs and the week up to 14 (7 days with legs): keep well more than both
+
+
+def prune(day, keep_days=KEEP_DAYS):
+    keep_days = max(keep_days, 2 * WINDOW + 1)
     for kind in ("legs", "open"):
         folder = os.path.join(WORK, kind)
         for name in os.listdir(folder) if os.path.isdir(folder) else ():
@@ -659,13 +677,16 @@ def nightly(day=None):
     """What the Pi runs: publish yesterday's table (adsb.lol posts a day's archive around 03:30 UTC the next morning).
     Catches up on days of the last week it missed, and is safe to run again: a published day is left alone."""
     day = day or datetime.now(timezone.utc).date() - timedelta(days=1)
-    git("fetch", "-q", "origin")
+    # Only main: the week branches are published from work/week.git and never needed here (~6 MB a night each).
+    git("fetch", "-q", "origin", "main")
     git("rebase", "-q", "--autostash", "origin/main")  # code updates pushed from elsewhere; next run uses them
     if int(git("rev-list", "--count", "origin/main..HEAD") or 0):
         push()  # last run committed but couldn't push
     latest = read_json(os.path.join(ROOT, "latest.json")) or {}
     if latest.get("date") == day.isoformat() and latest.get("commit"):
         log(f"{day} is already published")
+        if week_due(latest, day):
+            publish_week_after_routes(day)  # an earlier run's week failed: the later runs of the day retry it
         return
     for back in range(WINDOW, -1, -1):
         d = day - timedelta(days=back)
@@ -688,6 +709,252 @@ def nightly(day=None):
     write_table(day, caution=caution_for(day) or accuracy_drop(day))
     publish(day)
     prune(day)
+    publish_week_after_routes(day)
+
+
+# ---------------------------------------------------------------- each plane's week (the Pi, nightly, after the routes)
+#
+# week/<xx>.csv: every airline flight of the last 7 days with legs, one file per last two characters of the plane's
+# ICAO hex, so a phone asks for one ~20 KB file (compressed) about the plane it shows and never says where it is.
+# They're published on the branch "week" as one parentless commit, replaced (force-pushed) every night, so main's
+# history doesn't grow by the ~5 MB a night they come to (15 MB unpacked). latest.json's "week" names that commit;
+# phones read the files at @<commit>, which jsDelivr keeps for good once fetched. Last night's commit stays reachable
+# as "week-previous" for a day, so a phone still holding yesterday's latest.json can fetch its files; older ones
+# GitHub drops in time.
+#
+# They're built in work/week-out and committed in their own bare repo, work/week.git, never in this checkout: its
+# history and reflogs never hold them, and only the two commits published are kept on disk.
+
+WEEK_HEADER = ["hex", "callsign", "origin", "destination", "takeoff", "landing"]
+WEEK_BRANCH, WEEK_PREVIOUS = "refs/heads/week", "refs/heads/week-previous"
+WEEK_FILES = [f"week/{n:02x}.csv" for n in range(256)]
+WEEK_EXTRAS = ["README.md", "LICENSE-ODbL.txt"]
+HEX_RE = re.compile(r"^[0-9a-f]{6}$")
+# jsDelivr serves a GitHub repo at one commit up to 50 MB, and no single file over 20 MB. A week is about 15 MB.
+WEEK_MAX_BYTES, WEEK_MAX_FILE_BYTES = 45_000_000, 15_000_000
+
+WEEK_README = """# Overhead: each plane's week of flights
+
+Generated every night, as one commit that replaces the last: don't build on this branch. Read `latest.json` on the main
+branch and fetch the files at the commit its `week.commit` names, for example through jsDelivr:
+
+```
+https://cdn.jsdelivr.net/gh/GumDropSoftware/overhead-routes@<week.commit>/week/c9.csv
+```
+
+`week/<xx>.csv` holds the airline flights of every plane whose ICAO hex ends in `xx` (lowercase), that ended on the days
+`week.from` to `week.to` (UTC, inclusive), plus the ones still in the air when `week.to` ended:
+
+```
+hex,callsign,origin,destination,takeoff,landing
+a546c9,RPA4569,KIND,KBOS,1796415609,1796421915
+a546c9,RPA4585,KBOS,,1796425824,
+```
+
+- `hex`: the plane's ICAO address, 6 lowercase hex digits. Rows are sorted by hex, then takeoff.
+- `callsign`: VRS standing data's form, the number's leading zeros dropped (KAL081 → KAL81).
+- `origin`, `destination`: codes from the main branch's `airports.tsv` (ICAO where an airport has one). `destination`
+  is empty for a flight still in the air at the end of the data.
+- `takeoff`, `landing`: Unix seconds. `landing` is empty for a flight still in the air at the end of the data.
+
+Same flights as the route list: airlines only, both ends heard. Ocean crossings with an unheard stretch in the middle
+are left out.
+
+License: [Open Database License 1.0](LICENSE-ODbL.txt). Contains information from [adsb.lol](https://adsb.lol), which is
+made available under the ODbL. It's built from adsb.lol's daily history
+([globe_history_2026](https://github.com/adsblol/globe_history_2026)), which includes data from adsb.lol's feeders and
+partners.
+"""
+
+
+def week_days(day):
+    """The last 7 days up to `day` that have legs, looking back two weeks at most (adsb.lol misses a day at times)."""
+    present = [d for d in (day - timedelta(days=n) for n in range(2 * WINDOW))
+               if os.path.exists(day_path("legs", d, "csv.gz"))]
+    return sorted(present[:WINDOW])
+
+
+def week_rows(days, allow):
+    """Each airline flight that ended on `days`, then each one still in the air when the last of them ended (no
+    destination or landing yet). Ocean crossings bridged over an unheard stretch are left out, and anything that isn't
+    an airline number on the allowlist (it may have shrunk since): only airline flights are ever published per plane."""
+    def airline(callsign):
+        return bool(CALLSIGN_RE.match(callsign)) and callsign[:3] in allow
+
+    rows, counts = [], Counter()
+    for day in days:
+        with gzip.open(day_path("legs", day, "csv.gz"), "rt", newline="") as f:
+            reader = csv.reader(f)
+            column = {name: i for i, name in enumerate(next(reader))}
+            bridged = column.get("bridged")
+            for leg in reader:
+                hex_id = leg[column["hex"]].lower()
+                callsign = leg[column["callsign"]].strip()
+                if bridged is not None and leg[bridged] == "1":
+                    counts["ocean crossings, left out"] += 1
+                elif not HEX_RE.match(hex_id) or not airline(callsign):
+                    counts["not an airline plane, left out"] += 1
+                else:
+                    # ~330k rows of ~20k planes, ~5k numbers and ~3k airports: share the repeated strings.
+                    origin, destination = leg[column["origin"]], leg[column["destination"]]
+                    rows.append((sys.intern(hex_id), sys.intern(callsign), sys.intern(origin), sys.intern(destination),
+                                 leg[column["takeoff"]], leg[column["landing"]]))
+    still_open = day_path("open", days[-1], "json.gz")
+    if os.path.exists(still_open):
+        with gzip.open(still_open, "rt") as f:
+            for hex_id, leg in json.load(f).items():
+                names = Counter(leg.get("callsigns") or {})
+                callsign = standing_data_callsign(names.most_common(1)[0][0]) if names else ""
+                if leg.get("bridged"):
+                    counts["ocean crossings, left out"] += 1
+                elif not HEX_RE.match(hex_id.lower()) or not airline(callsign) or not leg.get("origin"):
+                    counts["not an airline plane, left out"] += 1
+                else:
+                    takeoff = "" if leg.get("takeoff") is None else str(int(leg["takeoff"]))
+                    rows.append((hex_id.lower(), callsign, leg["origin"], "", takeoff, ""))
+                    counts["in the air at the end"] += 1
+    else:
+        log(f"no {os.path.basename(still_open)}: flights in the air at the end of {days[-1]} left out")
+    rows.sort(key=lambda r: (r[0], int(r[4]) if r[4] else -1, int(r[5]) if r[5] else 1 << 62, r[1]))
+    counts["flights"] = len(rows)
+    return rows, counts
+
+
+def write_week(day, out):
+    """week/, its README and license into `out`, from the 7 days with legs ending `day`. Nothing leaves the machine."""
+    days = week_days(day)
+    if not days or days[-1] != day:
+        raise SystemExit(f"no legs for {day}: week not written")
+    rows, counts = week_rows(days, load_allowlist())
+    folder = os.path.join(out, "week")
+    os.makedirs(folder, exist_ok=True)
+    for name in os.listdir(folder):
+        os.remove(os.path.join(folder, name))
+    buckets = defaultdict(list)
+    for row in rows:
+        buckets[row[0][-2:]].append(row)
+    for name in WEEK_FILES:
+        with open(os.path.join(out, name), "w", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f, lineterminator="\n")
+            writer.writerow(WEEK_HEADER)
+            writer.writerows(buckets.get(name[5:7], ()))
+    with open(os.path.join(out, "README.md"), "w", encoding="utf-8") as f:
+        f.write(WEEK_README)
+    with open(os.path.join(ROOT, "LICENSE-ODbL.txt"), "rb") as source, \
+            open(os.path.join(out, "LICENSE-ODbL.txt"), "wb") as copy:
+        copy.write(source.read())
+    sizes = [os.path.getsize(os.path.join(out, name)) for name in WEEK_EXTRAS + WEEK_FILES]
+    if sum(sizes) > WEEK_MAX_BYTES or max(sizes) > WEEK_MAX_FILE_BYTES:
+        raise SystemExit(f"week is {sum(sizes) / 1e6:.1f} MB, largest file {max(sizes) / 1e6:.1f} MB: "
+                         "over jsDelivr's limits")
+    gaps = sorted(set(days[0] + timedelta(days=n) for n in range((days[-1] - days[0]).days + 1)) - set(days))
+    week = {"from": days[0].isoformat(), "to": days[-1].isoformat()}
+    log(json.dumps({**week, "days with legs": len(days), "days without": [d.isoformat() for d in gaps],
+                    "planes": len({row[0] for row in rows}), **counts, "MB": round(sum(sizes) / 1e6, 1),
+                    "largest file KB": round(max(sizes) / 1e3), "peak_mb": round(peak_mb())}))
+    return week
+
+
+def week_git(*args, stdin=None, env=None):
+    return subprocess.run(["git", f"--git-dir={os.path.join(WORK, 'week.git')}", *args], check=True,
+                          capture_output=True, text=True, input=stdin, env=env).stdout.strip()
+
+
+def has_week_object(sha):
+    try:
+        week_git("cat-file", "-e", f"{sha}^{{commit}}")
+        return True
+    except subprocess.CalledProcessError:
+        return False
+
+
+def commit_week(out, week):
+    """One parentless commit of `out`'s week/, README and license, as the identity this checkout publishes as. Its date
+    is the end of the data, so the same week always makes the same commit."""
+    repo = os.path.join(WORK, "week.git")
+    if not os.path.isdir(repo):
+        subprocess.run(["git", "init", "-q", "--bare", repo], check=True, capture_output=True)
+    name, email = git("config", "user.name"), git("config", "user.email")
+    end = int(datetime.combine(date.fromisoformat(week["to"]) + timedelta(days=1), datetime.min.time(),
+                               timezone.utc).timestamp())
+    env = {**os.environ, "GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_NAME": name,
+           "GIT_COMMITTER_EMAIL": email, "GIT_AUTHOR_DATE": f"{end} +0000", "GIT_COMMITTER_DATE": f"{end} +0000"}
+    paths = WEEK_EXTRAS + WEEK_FILES
+    blobs = week_git("hash-object", "-w", "--stdin-paths",
+                     stdin="".join(os.path.join(out, p) + "\n" for p in paths)).split()
+    if len(blobs) != len(paths):
+        raise SystemExit(f"week: {len(blobs)} blobs for {len(paths)} files")
+    blob = dict(zip(paths, blobs))
+    files = week_git("mktree", stdin="".join(f"100644 blob {blob[p]}\t{p[5:]}\n" for p in WEEK_FILES))
+    root = week_git("mktree", stdin="".join(f"100644 blob {blob[p]}\t{p}\n" for p in WEEK_EXTRAS)
+                    + f"040000 tree {files}\tweek\n")
+    commit = week_git("commit-tree", root, "-m", f"Flights of {week['from']} to {week['to']}", env=env)
+    # Nothing but the week's own files may go out on that branch.
+    if week_git("ls-tree", "-r", "--name-only", commit).splitlines() != sorted(paths):
+        raise SystemExit("week: the commit holds files it shouldn't")
+    return commit
+
+
+def push_week(commit, previous):
+    """`commit` to the branch week and `previous` (what latest.json names now) to week-previous, in one push. Then only
+    those two stay in work/week.git."""
+    url = git("remote", "get-url", "origin")
+    refspecs = [f"+{commit}:{WEEK_BRANCH}"]
+    if previous and previous != commit:
+        if not has_week_object(previous):  # work/week.git was lost: it's still the tip of the week branch
+            try:
+                week_git("fetch", "-q", url, f"+{WEEK_BRANCH}:{WEEK_BRANCH}")
+            except subprocess.CalledProcessError as error:
+                log(f"week: couldn't fetch the published week: {error.stderr.strip()}")
+        if has_week_object(previous):
+            refspecs.append(f"+{previous}:{WEEK_PREVIOUS}")
+        else:
+            log(f"week: {previous[:7]} isn't here, so week-previous is left as it is")
+    week_git("push", "-q", "--atomic", url, *refspecs)
+    week_git("update-ref", WEEK_BRANCH, commit)
+    if len(refspecs) > 1:
+        week_git("update-ref", WEEK_PREVIOUS, previous)
+    week_git("prune", "--expire=now")
+
+
+def week_due(latest, day):
+    return (latest.get("week") or {}).get("to") != day.isoformat() and os.path.exists(day_path("legs", day, "csv.gz"))
+
+
+def publish_week(day):
+    """Publish each plane's week ending `day`, then name it in latest.json (a third small commit on main)."""
+    path = os.path.join(ROOT, "latest.json")
+    latest = read_json(path)
+    if not latest or latest.get("date") != day.isoformat() or not latest.get("commit"):
+        raise SystemExit(f"week: publish the route list for {day} first")
+    out = os.path.join(WORK, "week-out")
+    week = write_week(day, out)
+    commit = commit_week(out, week)
+    named = latest.get("week") or {}
+    entry = {"commit": commit, "from": week["from"], "to": week["to"]}
+    if named == entry:
+        log(f"week {week['from']} to {week['to']} is already published at {commit[:7]}")
+        return
+    push_week(commit, named.get("commit"))
+    latest["week"] = entry
+    write_json(path, latest)
+    git("add", "latest.json")
+    staged_files()
+    git("commit", "-q", "-m", f"latest.json: week {week['from']} to {week['to']}")
+    push()
+    log(f"published week {week['from']} to {week['to']} at {commit[:7]}")
+
+
+def publish_week_after_routes(day):
+    """The routes are already out: whatever goes wrong here leaves them alone. latest.json keeps naming the last week
+    published (its dates say how old it is), the day's next run tries again, and this run ends failed so it shows."""
+    try:
+        publish_week(day)
+    except (Exception, SystemExit) as error:  # noqa: BLE001
+        log(f"week not published: {error!r}")
+        if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+            log(error.stderr.strip())
+        raise SystemExit("the route list is published; each plane's week is not (see above)") from None
 
 
 # ---------------------------------------------------------------- airlines
@@ -743,6 +1010,8 @@ def main(argv):
         process_day(day, source=argv[3] if len(argv) > 3 else None)
     elif command == "table":
         write_table(day, out=argv[3] if len(argv) > 3 else ROOT, caution=caution_for(day))
+    elif command == "week":
+        write_week(day, argv[3] if len(argv) > 3 else os.path.join(WORK, "week-out"))
     elif command == "traces" and len(argv) > 3:
         save_traces(day, argv[3])
     elif command == "grade":
