@@ -140,6 +140,7 @@ class Airports:
 # ---------------------------------------------------------------- flights in one plane's day
 
 T, LAT, LON, ALT, GROUND, GS, TRACK, FLAGS, VRATE, CALLSIGN, CATEGORY = range(11)
+PIA, LADD = 4, 8  # readsb's dbFlags: the owner asked for privacy (a privacy ICAO address, or the FAA's LADD)
 CALLSIGN_RE = re.compile(r"^[A-Z]{3}[0-9][0-9A-Z]{0,4}$")
 FLIGHT_BYTES_RE = re.compile(rb'"flight"\s*:\s*"([A-Z]{3})[0-9]')
 
@@ -360,10 +361,15 @@ def process_day(day, source=None):
             if not allow_bytes.intersection(FLIGHT_BYTES_RE.findall(data)):
                 continue
             trace = json.loads(data)
-            if trace.get("dbFlags", 0) & 1:  # military
+            flags = trace.get("dbFlags") or 0
+            if flags & 1:  # military
                 counts["military"] += 1
                 continue
+            # The owner asked for the plane not to be shown (PIA or LADD): its flights still teach the routes, which
+            # name no plane, but its own week is never published.
+            private = int(bool(flags & (PIA | LADD)))
             counts["airline planes"] += 1
+            counts["airline planes, owner asked for privacy"] += private
             hex_id = trace["icao"]
             samples = samples_of(trace)
             if not samples:
@@ -396,6 +402,7 @@ def process_day(day, source=None):
                 last = points[-1]
                 if landing is None and last[T] > end_of_day - 900 and origin:
                     still_open[hex_id] = {"origin": origin, "takeoff": takeoff, "callsigns": dict(names), "bridged": bridged,
+                                          "private": bool(private),
                                           "t": last[T], "lat": last[LAT], "lon": last[LON], "gs": last[GS]}
                     counts["open at midnight"] += 1
                     continue
@@ -412,7 +419,7 @@ def process_day(day, source=None):
                 # A plane first heard on the ground long after it was last heard in the air landed unheard: that ground
                 # report is its next taxi, hours later at times (0.7% of legs). It landed about when it went quiet.
                 landed = int(landing[T]) if landing and landing[T] - last[T] <= 900 else int(last[T])
-                rows.append((hex_id, callsign, origin, destination, takeoff, landed, int(bridged)))
+                rows.append((hex_id, callsign, origin, destination, takeoff, landed, int(bridged), private))
                 counts["flights across an ocean gap"] += int(bridged)
                 counts["flights"] += 1
     if process:
@@ -425,7 +432,7 @@ def process_day(day, source=None):
     temp = day_path("legs", day, "csv.gz.tmp")
     with gzip.open(temp, "wt", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(["hex", "callsign", "origin", "destination", "takeoff", "landing", "bridged"])
+        writer.writerow(["hex", "callsign", "origin", "destination", "takeoff", "landing", "bridged", "private"])
         writer.writerows(rows)
     os.replace(temp, day_path("legs", day, "csv.gz"))
     with gzip.open(day_path("open", day, "json.gz"), "wt") as f:
@@ -726,6 +733,11 @@ def nightly(day=None):
 #
 # They're built in work/week-out and committed in their own bare repo, work/week.git, never in this checkout: its
 # history and reflogs never hold them, and only the two commits published are kept on disk.
+#
+# These files name planes, with exact times, and what jsDelivr has served it keeps for good: only airline flights go
+# in. The allowlist is the operators VRS lists routes for, which includes some that aren't airlines; they're left out
+# by name (NOT_AIRLINES), and so is any operator whose week looks like on-demand flying (on_demand), and every plane
+# whose owner asked for privacy.
 
 WEEK_HEADER = ["hex", "callsign", "origin", "destination", "takeoff", "landing"]
 WEEK_BRANCH, WEEK_PREVIOUS = "refs/heads/week", "refs/heads/week-previous"
@@ -734,6 +746,24 @@ WEEK_EXTRAS = ["README.md", "LICENSE-ODbL.txt"]
 HEX_RE = re.compile(r"^[0-9a-f]{6}$")
 # jsDelivr serves a GitHub repo at one commit up to 50 MB, and no single file over 20 MB. A week is about 15 MB.
 WEEK_MAX_BYTES, WEEK_MAX_FILE_BYTES = 45_000_000, 15_000_000
+
+# On the allowlist, but not airlines: their planes carry private people, patients or officials. Picked by VRS standing
+# data's operator names and by how each code flew the week of 2026-11-28 to 2026-12-04.
+NOT_AIRLINES = frozenset("""
+    ABF ABP ABS ACG ADN AEH AJD AMJ AMQ ASP BAM BCC BCF BOO CAT CCK CLA CNK CON CWY EXE FCA FIX FPG FVS FXT FYG GAA
+    GLJ GNJ GPD HGT HYD IGA JEF JMP JON KAI KXP LFE LJY LWG LXA LYD MBK MLM MMD NTW OPT PRD PWA QGA ROJ RSJ SHE SKS
+    SMF SSF SUA SVX TGM TJS TLK TQM TWG TWY UAG VIB VIF VSB
+    AGV AMB ARL AZF CFH GRB MCD MCG MDM MMO MNS TLB UGC
+    AAC AUH BGF CTM CWL DBP DUB EXM FMY JMM MJN NOH NWO ORF QAF RFR ROF RRR TOW VLF VLL
+    AIB BAE LCC RBU SCT TCF
+""".split())
+# Lines 1-3: business aviation: private, fractional, corporate and on-demand jet charter (AirSprint ASP, Solairus TWY,
+# Air Alsie MMD, L J Aviation LJY, ABS Jets ABP, Priester PWA, Luxwing LWG, Flight Options OPT, Tradewind GPD, ...).
+# Line 4: air ambulance and rescue. Line 5: government, state and military flights, flight inspection. Line 6: aircraft
+# makers' test and delivery flights.
+
+# Codes legs written before 2026-12-06 may name: a duplicate of Edmonton's row, since removed from airports.tsv.
+RENAMED = {"CA-1291": "CYEG"}
 
 WEEK_README = """# Overhead: each plane's week of flights
 
@@ -759,13 +789,18 @@ a546c9,RPA4585,KBOS,,1796425824,
   is empty for a flight still in the air at the end of the data.
 - `takeoff`, `landing`: Unix seconds. `landing` is empty for a flight still in the air at the end of the data.
 
-The same flights the route list is built from (airlines only, both ends heard), plus the ones still in the air when the
-data ends. Ocean crossings with an unheard stretch in the middle are left out.
+What's in it:
+
+- **Airline flights only**: scheduled airlines and cargo carriers, from the operators
+  [VRS standing data](https://github.com/vradarserver/standing-data) lists routes for. Left out: operators on that
+  list that aren't airlines (business jets, air ambulances, government and test flights), any operator whose week
+  looks like on-demand charter flying, every plane whose owner asked for privacy (PIA or LADD), and military planes.
+- Only flights whose takeoff was heard; the ones that landed also had their landing heard. Ocean crossings with an
+  unheard stretch in the middle are left out, and so are flights whose times can't be right for the distance.
 
 License: [Open Database License 1.0](LICENSE-ODbL.txt). Contains information from [adsb.lol](https://adsb.lol), which is
-made available under the ODbL. It's built from adsb.lol's daily history
-([globe_history_2026](https://github.com/adsblol/globe_history_2026)), which includes data from adsb.lol's feeders and
-partners.
+made available under the ODbL. It's built from adsb.lol's daily history (the `globe_history_<year>` repositories of
+[adsblol on GitHub](https://github.com/adsblol)), which includes data from adsb.lol's feeders and partners.
 """
 
 
@@ -776,58 +811,128 @@ def week_days(day):
     return sorted(present[:WINDOW])
 
 
+def airport_fields():
+    """code → (lat, lon, has airline service), from airports.tsv."""
+    fields = {}
+    with open(os.path.join(ROOT, "airports.tsv"), encoding="utf-8") as f:
+        for line in f:
+            p = line.rstrip("\n").split("\t")
+            if len(p) < 5 or not p[1]:
+                continue
+            try:
+                fields[p[1]] = (float(p[3]), float(p[4]), p[9] == "1" if len(p) > 9 else True)
+            except ValueError:
+                continue
+    return fields
+
+
+def on_demand(rows, fields):
+    """Operators whose week looks like on-demand flying, not an airline's: most of their routes flown once, and either
+    their callsigns each going several places (a plane's own callsign rather than a flight number) or many takeoffs and
+    landings at fields without airline service. Catches business-jet operators NOT_AIRLINES doesn't name (the allowlist
+    grows), at the cost of a few small charter and cargo operators some weeks."""
+    legs, routes, places, off = Counter(), defaultdict(set), defaultdict(set), Counter()
+    for _, callsign, origin, destination, _, landing in rows:
+        if not landing:
+            continue
+        operator = callsign[:3]
+        legs[operator] += 1
+        routes[operator].add((origin, destination))
+        places[callsign].add((origin, destination))
+        off[operator] += sum(1 for code in (origin, destination) if code in fields and not fields[code][2])
+    per_callsign = defaultdict(list)
+    for callsign, where in places.items():
+        per_callsign[callsign[:3]].append(len(where))
+    return {operator for operator, n in legs.items()
+            if len(routes[operator]) / n >= 0.6
+            and (sum(per_callsign[operator]) / len(per_callsign[operator]) >= 1.8 or off[operator] / (2 * n) >= 0.15)}
+
+
+def impossible(origin, destination, takeoff, landing, fields):
+    """Times that can't be right for the distance: faster than 750 kt, or 3 h slower than 150 kt (a landing heard only
+    at the next taxi, in legs written before process_day knew better)."""
+    if not landing or origin not in fields or destination not in fields:
+        return False
+    (lat1, lon1, _), (lat2, lon2, _) = fields[origin], fields[destination]
+    hours = (int(landing) - int(takeoff)) / 3600
+    nm = dist_nm(lat1, lon1, lat2, lon2)
+    return hours <= 0 or nm / hours > 750 or hours > nm / 150 + 3
+
+
 def week_rows(days, allow):
     """Each airline flight that ended on `days`, then each one still in the air when the last of them ended (no
-    destination or landing yet). Ocean crossings bridged over an unheard stretch are left out, and anything that isn't
-    an airline number on the allowlist (it may have shrunk since): only airline flights are ever published per plane."""
-    def airline(callsign):
-        return bool(CALLSIGN_RE.match(callsign)) and callsign[:3] in allow
+    destination or landing yet). Returns the rows, what was left out, and the operators on_demand left out."""
+    fields = airport_fields()
+    counts = Counter()
 
-    rows, counts = [], Counter()
+    def publishable(hex_id, callsign, bridged, private):
+        if bridged:
+            counts["ocean crossings, left out"] += 1
+        elif not HEX_RE.match(hex_id) or not CALLSIGN_RE.match(callsign) or callsign[:3] not in allow:
+            counts["not on the allowlist, left out"] += 1  # it may have shrunk since
+        elif callsign[:3] in NOT_AIRLINES:
+            counts["not airlines (business, medical, state), left out"] += 1
+        elif private:
+            counts["owner asked for privacy, left out"] += 1
+        else:
+            return True
+        return False
+
+    rows = []
     for day in days:
         with gzip.open(day_path("legs", day, "csv.gz"), "rt", newline="") as f:
             reader = csv.reader(f)
             column = {name: i for i, name in enumerate(next(reader))}
-            bridged = column.get("bridged")
+            bridged, private = column.get("bridged"), column.get("private")
             for leg in reader:
                 hex_id = leg[column["hex"]].lower()
                 callsign = leg[column["callsign"]].strip()
-                if bridged is not None and leg[bridged] == "1":
-                    counts["ocean crossings, left out"] += 1
-                elif not HEX_RE.match(hex_id) or not airline(callsign):
-                    counts["not an airline plane, left out"] += 1
-                else:
-                    # ~330k rows of ~20k planes, ~5k numbers and ~3k airports: share the repeated strings.
-                    origin, destination = leg[column["origin"]], leg[column["destination"]]
-                    rows.append((sys.intern(hex_id), sys.intern(callsign), sys.intern(origin), sys.intern(destination),
-                                 leg[column["takeoff"]], leg[column["landing"]]))
+                if not publishable(hex_id, callsign, bridged is not None and leg[bridged] == "1",
+                                   private is not None and leg[private] == "1"):
+                    continue
+                origin, destination = leg[column["origin"]], leg[column["destination"]]
+                origin, destination = RENAMED.get(origin, origin), RENAMED.get(destination, destination)
+                takeoff, landing = leg[column["takeoff"]], leg[column["landing"]]
+                if impossible(origin, destination, takeoff, landing, fields):
+                    counts["times impossible for the distance, left out"] += 1
+                    continue
+                # ~330k rows of ~20k planes, ~5k numbers and ~3k airports: share the repeated strings.
+                rows.append((sys.intern(hex_id), sys.intern(callsign), sys.intern(origin), sys.intern(destination),
+                             takeoff, landing))
     still_open = day_path("open", days[-1], "json.gz")
     if os.path.exists(still_open):
         with gzip.open(still_open, "rt") as f:
             for hex_id, leg in json.load(f).items():
                 names = Counter(leg.get("callsigns") or {})
                 callsign = standing_data_callsign(names.most_common(1)[0][0]) if names else ""
-                if leg.get("bridged"):
-                    counts["ocean crossings, left out"] += 1
-                elif not HEX_RE.match(hex_id.lower()) or not airline(callsign) or not leg.get("origin"):
-                    counts["not an airline plane, left out"] += 1
-                else:
-                    takeoff = "" if leg.get("takeoff") is None else str(int(leg["takeoff"]))
-                    rows.append((hex_id.lower(), callsign, leg["origin"], "", takeoff, ""))
-                    counts["in the air at the end"] += 1
+                if not publishable(hex_id.lower(), callsign, leg.get("bridged"), leg.get("private")):
+                    continue
+                if not leg.get("origin"):
+                    counts["no takeoff heard, left out"] += 1
+                    continue
+                takeoff = "" if leg.get("takeoff") is None else str(int(leg["takeoff"]))
+                rows.append((hex_id.lower(), callsign, RENAMED.get(leg["origin"], leg["origin"]), "", takeoff, ""))
     else:
         log(f"no {os.path.basename(still_open)}: flights in the air at the end of {days[-1]} left out")
+    flagged = on_demand(rows, fields)
+    if flagged:
+        kept = [row for row in rows if row[1][:3] not in flagged]
+        counts["on-demand operators' flights, left out"] = len(rows) - len(kept)
+        rows = kept
     rows.sort(key=lambda r: (r[0], int(r[4]) if r[4] else -1, int(r[5]) if r[5] else 1 << 62, r[1]))
+    counts["in the air at the end"] = sum(1 for row in rows if not row[5])
     counts["flights"] = len(rows)
-    return rows, counts
+    return rows, counts, sorted(flagged)
 
 
 def write_week(day, out):
     """week/, its README and license into `out`, from the 7 days with legs ending `day`. Nothing leaves the machine."""
+    if os.path.realpath(out) == os.path.realpath(ROOT):
+        raise SystemExit("week: not into the checkout itself (it would replace its README)")
     days = week_days(day)
     if not days or days[-1] != day:
         raise SystemExit(f"no legs for {day}: week not written")
-    rows, counts = week_rows(days, load_allowlist())
+    rows, counts, flagged = week_rows(days, load_allowlist())
     folder = os.path.join(out, "week")
     os.makedirs(folder, exist_ok=True)
     for name in os.listdir(folder):
@@ -852,8 +957,9 @@ def write_week(day, out):
     gaps = sorted(set(days[0] + timedelta(days=n) for n in range((days[-1] - days[0]).days + 1)) - set(days))
     week = {"from": days[0].isoformat(), "to": days[-1].isoformat()}
     log(json.dumps({**week, "days with legs": len(days), "days without": [d.isoformat() for d in gaps],
-                    "planes": len({row[0] for row in rows}), **counts, "MB": round(sum(sizes) / 1e6, 1),
-                    "largest file KB": round(max(sizes) / 1e3), "peak_mb": round(peak_mb())}))
+                    "planes": len({row[0] for row in rows}), **counts, "on-demand operators": flagged,
+                    "MB": round(sum(sizes) / 1e6, 1), "largest file KB": round(max(sizes) / 1e3),
+                    "peak_mb": round(peak_mb())}))
     return week
 
 

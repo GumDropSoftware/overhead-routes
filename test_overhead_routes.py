@@ -21,7 +21,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import overhead_routes as r  # noqa: E402
 
 DAY = date(2026, 12, 4)
-LEGS_HEADER = ["hex", "callsign", "origin", "destination", "takeoff", "landing", "bridged"]
+OLD_LEGS_HEADER = ["hex", "callsign", "origin", "destination", "takeoff", "landing", "bridged"]  # before "private"
+LEGS_HEADER = OLD_LEGS_HEADER + ["private"]
+# code, size, lat, lon, -, -, -, elevation, airline service: the airports the tests' flights use
+AIRPORTS = {"KLGA": (40.7772, -73.8726), "CYYZ": (43.6772, -79.6306), "KORD": (41.9786, -87.9048),
+            "KTUL": (36.1984, -95.8881), "KTEB": (40.8501, -74.0608, 0), "KPBI": (26.6832, -80.0956),
+            "KATL": (33.6367, -84.4281), "KBOS": (42.3643, -71.0052), "KMCI": (39.2976, -94.7139),
+            "KDSM": (41.5340, -93.6631), "CYEG": (53.3097, -113.5800), "RJBB": (34.4273, 135.2440),
+            "KHPN": (41.0670, -73.7076), "KBNA": (36.1245, -86.6782), "KIND": (39.7173, -86.2944)}
 SAVED_ENV = {}
 
 
@@ -63,6 +70,8 @@ class Sandbox(unittest.TestCase):
         r.purge_latest = lambda: None
         self.write("airlines-allow.txt", "DAL\nPOE\nRPA\n")
         self.write("LICENSE-ODbL.txt", "the ODbL\n")
+        self.write("airports.tsv", "".join(f"x\t{code}\tL\t{p[0]}\t{p[1]}\t\t\t\t0\t{p[2] if len(p) > 2 else 1}\n"
+                                           for code, p in AIRPORTS.items()))
 
     @staticmethod
     def restore(saved):
@@ -72,11 +81,11 @@ class Sandbox(unittest.TestCase):
         with open(os.path.join(self.root, name), "w", encoding="utf-8") as f:
             f.write(text)
 
-    def legs(self, day, rows):
+    def legs(self, day, rows, header=LEGS_HEADER):
         with gzip.open(r.day_path("legs", day, "csv.gz"), "wt", newline="") as f:
             writer = csv.writer(f, lineterminator="\n")
-            writer.writerow(LEGS_HEADER)
-            writer.writerows(rows)
+            writer.writerow(header)
+            writer.writerows(row + ["0"] * (len(header) - len(row)) for row in rows)  # not private
 
     def open_legs(self, day, legs):
         with gzip.open(r.day_path("open", day, "json.gz"), "wt") as f:
@@ -116,25 +125,39 @@ class WeekFiles(Sandbox):
     def setUp(self):
         super().setUp()
         self.out = os.path.join(self.tmp, "out")
+        # TWY: Solairus, managed private jets, on VRS's list. XYZ: an operator NOT_AIRLINES doesn't name.
+        self.write("airlines-allow.txt", "DAL\nPOE\nRPA\nTWY\nXYZ\n")
         first = DAY - timedelta(days=6)
         self.legs(first, [
             # took off the day before the week and landed on its first day: it's in
             ["c060c9", "POE606", "KLGA", "CYYZ", ts(first, 0) - 600, ts(first, 1), "0"],
             ["a546c9", "RPA4544", "KORD", "KTUL", ts(first, 9), ts(first, 10), "0"],
             ["a546c9", "RPA4545", "KTUL", "KORD", ts(first, 11), ts(first, 12), "1"],  # bridged: out
-            ["aa0001", "EJA123", "KTEB", "KPBI", ts(first, 12), ts(first, 15), "0"],  # not an airline: out
+            ["aa0001", "EJA123", "KTEB", "KPBI", ts(first, 12), ts(first, 15), "0"],  # not on the allowlist: out
             ["~a1b2c", "DAL1", "KATL", "KBOS", ts(first, 12), ts(first, 14), "0"],  # not an ICAO address: out
-        ])
+            ["a5ae0c", "TWY412", "KTEB", "KPBI", ts(first, 12), ts(first, 15), "0"],  # a business jet: out
+            # each plane flying under its own callsign, somewhere new each time: on-demand, out
+            ["a00001", "XYZ1", "KTEB", "KPBI", ts(first, 8), ts(first, 11), "0"],
+            ["a00001", "XYZ1", "KPBI", "KHPN", ts(first, 13), ts(first, 16), "0"],
+            ["a00001", "XYZ1", "KHPN", "KBOS", ts(first, 18), ts(first, 19), "0"],
+        ], header=OLD_LEGS_HEADER)  # written before legs had "private"
         self.legs(DAY, [
-            ["a546c9", "RPA4490", "KORD", "KMCI", ts(DAY, 16), ts(DAY, 17), "0"],
-            ["a546c9", "RPA4367", "KDSM", "KORD", ts(DAY, 13), ts(DAY, 14), "0"],  # earlier, listed later
-            ["0A12FF", "DAL2735", "KATL", "CA-1291", ts(DAY, 5), ts(DAY, 7), "0"],  # upper case hex
+            ["a546c9", "RPA4490", "KORD", "KMCI", ts(DAY, 16), ts(DAY, 17), "0", "0"],
+            ["a546c9", "RPA4367", "KDSM", "KORD", ts(DAY, 13), ts(DAY, 14), "0", "0"],  # earlier, listed later
+            ["a546c9", "RPA4400", "KORD", "KBOS", ts(DAY, 2), ts(DAY, 2, 1), "0", "0"],  # 750 nm in a minute: out
+            ["c060c9", "POE607", "CYYZ", "KLGA", ts(DAY, 1), ts(DAY, 9), "0", "0"],  # 310 nm in 8 hours: out
+            ["0A12FF", "DAL2735", "KATL", "CA-1291", ts(DAY, 5), ts(DAY, 9), "0", "0"],  # upper case hex, old code
+            ["a100c9", "DAL400", "KATL", "KBOS", ts(DAY, 5), ts(DAY, 7), "0", "1"],  # the owner asked for privacy
         ])
         self.open_legs(DAY, {
             "a546c9": {"origin": "KORD", "takeoff": ts(DAY, 23, 40), "callsigns": {"RPA04585": 80, "RPA4544": 3},
-                       "bridged": False, "t": ts(DAY, 23, 59), "lat": 41.4, "lon": -76.7, "gs": 382.0},
+                       "bridged": False, "private": False, "t": ts(DAY, 23, 59), "lat": 41.4, "lon": -76.7, "gs": 382.0},
             "84b3ff": {"origin": "RJBB", "takeoff": ts(DAY, 23, 30), "callsigns": {"DAL275": 50},
                        "bridged": True, "t": ts(DAY, 23, 59), "lat": 39.4, "lon": 139.6, "gs": 450.0},
+            "a101c9": {"origin": "KATL", "takeoff": ts(DAY, 23), "callsigns": {"DAL500": 50}, "bridged": False,
+                       "private": True, "t": ts(DAY, 23, 59), "lat": 39.4, "lon": -80.6, "gs": 450.0},
+            "a5aec9": {"origin": "KTEB", "takeoff": ts(DAY, 23), "callsigns": {"TWY500": 50}, "bridged": False,
+                       "t": ts(DAY, 23, 59), "lat": 39.4, "lon": -80.6, "gs": 450.0},
         })
 
     def test_week_of_flights(self):
@@ -153,11 +176,37 @@ class WeekFiles(Sandbox):
             ["c060c9", "POE606", "KLGA", "CYYZ", str(ts(first, 0) - 600), str(ts(first, 1))],
         ])
         self.assertEqual(self.week_file(self.out, "ff"), [
-            r.WEEK_HEADER, ["0a12ff", "DAL2735", "KATL", "CA-1291", str(ts(DAY, 5)), str(ts(DAY, 7))]])
-        self.assertEqual(self.week_file(self.out, "01"), [r.WEEK_HEADER])  # business jet left out, file still there
-        self.assertEqual(self.week_file(self.out, "2c"), [r.WEEK_HEADER])
+            r.WEEK_HEADER, ["0a12ff", "DAL2735", "KATL", "CYEG", str(ts(DAY, 5)), str(ts(DAY, 9))]])
+        for xx in ("01", "2c", "0c"):  # left out, the file still there
+            self.assertEqual(self.week_file(self.out, xx), [r.WEEK_HEADER])
         with open(os.path.join(self.out, "LICENSE-ODbL.txt"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "the ODbL\n")
+
+    def test_what_is_left_out(self):
+        rows, counts, flagged = r.week_rows(r.week_days(DAY), r.load_allowlist())
+        self.assertEqual(flagged, ["XYZ"])
+        self.assertEqual({row[1][:3] for row in rows}, {"DAL", "POE", "RPA"})
+        self.assertEqual(counts["not airlines (business, medical, state), left out"], 2)  # TWY412, TWY500
+        self.assertEqual(counts["owner asked for privacy, left out"], 2)  # DAL400, DAL500
+        self.assertEqual(counts["on-demand operators' flights, left out"], 3)
+        self.assertEqual(counts["times impossible for the distance, left out"], 2)
+        self.assertEqual(counts["ocean crossings, left out"], 2)
+        self.assertEqual(counts["not on the allowlist, left out"], 2)
+        self.assertEqual(counts["in the air at the end"], 1)
+        self.assertEqual(counts["flights"], 6)
+
+    def test_not_airlines_are_on_the_allowlist_they_guard(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(r.__file__)), "airlines-allow.txt")) as f:
+            allow = {line.strip() for line in f if line.strip()}
+        for code in ("ASP", "TWY", "MMD", "LJY", "ABP", "ADN", "FXT", "PWA", "LWG", "ABF", "CAT", "OPT", "GPD"):
+            self.assertIn(code, r.NOT_AIRLINES)
+        self.assertEqual(sorted(r.NOT_AIRLINES - allow), [])
+        self.assertFalse(r.NOT_AIRLINES & {"AAL", "DAL", "UAL", "SWA", "RPA", "SKW", "FDX", "UPS", "JSX", "BAW"})
+
+    def test_never_into_the_checkout(self):
+        with self.assertRaises(SystemExit):
+            r.write_week(DAY, self.root)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "week")))
 
     def test_old_files_are_replaced(self):
         os.makedirs(os.path.join(self.out, "week"))
@@ -175,6 +224,33 @@ class WeekFiles(Sandbox):
         os.remove(r.day_path("open", DAY, "json.gz"))
         r.write_week(DAY, self.out)
         self.assertEqual(len(self.week_file(self.out, "c9")), 5)
+
+
+class OnDemand(unittest.TestCase):
+    FIELDS = {"A": (0, 0, True), "B": (0, 1, True), "C": (1, 0, True), "F": (1, 1, False)}
+
+    def test_an_airline_flying_its_routes_daily_stays(self):
+        rows = [("aaaaaa", f"AAA{n}", "A", "B", "1", "2") for n in (1, 2)] * 5
+        self.assertEqual(r.on_demand(rows, self.FIELDS), set())
+
+    def test_a_charter_airline_with_a_number_per_flight_stays(self):
+        rows = [("aaaaaa", f"CHA{n}", "A", place, "1", "2") for n, place in enumerate("BCBCBCBC")]
+        rows += [("aaaaaa", f"CHA{n}", "A", "B", "1", "2") for n in range(10, 20)]
+        self.assertEqual(r.on_demand(rows, self.FIELDS), set())
+
+    def test_tail_callsigns_going_somewhere_new_each_time_are_out(self):
+        rows = [("aaaaaa", "JET1", "A", "B", "1", "2"), ("aaaaaa", "JET1", "B", "C", "1", "2"),
+                ("bbbbbb", "JET2", "C", "A", "1", "2"), ("bbbbbb", "JET2", "A", "C", "1", "2")]
+        self.assertEqual(r.on_demand(rows, self.FIELDS), {"JET"})
+
+    def test_trips_to_fields_without_airline_service_are_out(self):
+        rows = [("aaaaaa", f"JET{n}", "A", "F", "1", "2") for n in range(3)]
+        rows += [("aaaaaa", "JET9", "F", place, "1", "2") for place in "BC"]
+        self.assertEqual(r.on_demand(rows, self.FIELDS), {"JET"})
+
+    def test_flights_in_the_air_dont_count(self):
+        rows = [("aaaaaa", "JET1", "A", "", "1", ""), ("aaaaaa", "JET1", "B", "", "1", "")]
+        self.assertEqual(r.on_demand(rows, self.FIELDS), set())
 
 
 class Table(Sandbox):
@@ -216,7 +292,7 @@ class Landing(Sandbox):
         self.write("airports.tsv", "x\tKAAA\tL\t40.0\t-90.0\t\t\t\t0\t1\nx\tKBBB\tL\t41.0\t-88.0\t\t\t\t0\t1\n")
 
     @staticmethod
-    def trace(icao, base, ground_after):
+    def trace(icao, base, ground_after, flags=0):
         details = {"flight": "DAL0123 ", "category": "A3"}
         points = [
             [0, 40.0, -90.0, "ground", 0, 45, 0, None, details],
@@ -227,14 +303,15 @@ class Landing(Sandbox):
             [1560, 40.99, -88.01, 1000, 150, 45, 0, -800, details],
             [1560 + ground_after, 41.0, -88.0, "ground", 10, 45, 0, None, details],
         ]
-        return {"icao": icao, "timestamp": base, "trace": points}
+        return {"icao": icao, "timestamp": base, "trace": points, "dbFlags": flags}
 
     def test_landing_is_when_it_went_quiet_if_heard_on_the_ground_only_later(self):
         base = ts(DAY, 10)
         archive = os.path.join(self.tmp, "day.tar")
         with tarfile.open(archive, "w") as tar:
-            for icao, ground_after in (("a1b2c3", 3 * 3600), ("a1b2c4", 60)):
-                data = json.dumps(self.trace(icao, base, ground_after)).encode()
+            for icao, ground_after, flags in (("a1b2c3", 3 * 3600, 0), ("a1b2c4", 60, 0), ("a1b2c5", 60, 8),
+                                              ("a1b2c6", 60, 1)):
+                data = json.dumps(self.trace(icao, base, ground_after, flags)).encode()
                 member = tarfile.TarInfo(f"./traces/{icao[-2:]}/trace_full_{icao}.json")
                 member.size = len(data)
                 tar.addfile(member, io.BytesIO(data))
@@ -242,8 +319,11 @@ class Landing(Sandbox):
         with gzip.open(r.day_path("legs", DAY, "csv.gz"), "rt", newline="") as f:
             legs = {leg["hex"]: leg for leg in csv.DictReader(f)}
         self.assertEqual(legs["a1b2c3"], {"hex": "a1b2c3", "callsign": "DAL123", "origin": "KAAA", "destination": "KBBB",
-                                          "takeoff": str(base + 60), "landing": str(base + 1560), "bridged": "0"})
+                                          "takeoff": str(base + 60), "landing": str(base + 1560), "bridged": "0",
+                                          "private": "0"})
         self.assertEqual(legs["a1b2c4"]["landing"], str(base + 1620))
+        self.assertEqual(legs["a1b2c5"]["private"], "1")  # LADD
+        self.assertNotIn("a1b2c6", legs)  # military
 
 
 class PublishWeek(Sandbox):

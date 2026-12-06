@@ -33,9 +33,9 @@ number leaving a given airport, the table says where it went. The same flights a
 - **`week`** in `latest.json`: `{"commit", "from", "to"}`, or absent. `from` and `to` are UTC days, inclusive; `to` is
   the last complete day, normally yesterday. It can lag if a night's week didn't go out: check `to`.
 - **`week/{xx}.csv`** (at `@<week.commit>`, on the `week` branch): each plane's airline flights that ended between
-  `from` and `to`, plus the ones still in the air when `to` ended. `xx` is the last two characters of the plane's
-  ICAO hex; all 256 files are there, some maybe with only the header. About 60 KB each, 20 KB gzipped. For example
-  `week/c9.csv`:
+  `from` and `to`, plus the ones still in the air when `to` ended (see below for what's left out). `xx` is the last
+  two characters of the plane's ICAO hex; all 256 files are there, some maybe with only the header. About 60 KB each,
+  20 KB gzipped. For example `week/c9.csv`:
 
   ```
   hex,callsign,origin,destination,takeoff,landing
@@ -48,7 +48,8 @@ number leaving a given airport, the table says where it went. The same flights a
     the data ends.
   - `takeoff`, `landing`: Unix seconds. `landing` is empty for a flight still in the air when the data ends. A flight
     that landed on `from` may have taken off the day before.
-  - Ocean crossings with an unheard stretch in the middle are left out.
+  - Ocean crossings with an unheard stretch in the middle are left out, and so are flights whose times can't be right
+    for the distance.
   - The `week` branch is one commit, replaced every night (it would add ~6 MB a night to `main`'s history). The night
     before's stays on `week-previous` for a day. Always go by `latest.json`.
 
@@ -63,8 +64,12 @@ https://cdn.jsdelivr.net/gh/GumDropSoftware/overhead-routes@<week.commit>/week/c
 ## What's in it, and what isn't
 
 - **Airlines only.** Scheduled airlines and cargo carriers, meaning the operators
-  [VRS standing data](https://github.com/vradarserver/standing-data) lists routes for. No business-jet operators, no
-  private flights, no military.
+  [VRS standing data](https://github.com/vradarserver/standing-data) lists routes for (that list also has a few
+  operators that aren't airlines). No military.
+- **`week/` names planes, so it leaves out more:** operators on that list that aren't airlines (business jets, air
+  ambulances, government and test flights; `NOT_AIRLINES` in the code), any operator whose week looks like on-demand
+  charter flying (most routes flown once, and each callsign going several places or many flights at fields without
+  airline service), and every plane whose owner asked for privacy (PIA or LADD).
 - **Only flights with both ends heard.** Coverage is good across North America and Europe and thinner elsewhere.
   Ocean crossings are included when both ends are heard.
 - **It learns a day late.** A flight number flown somewhere new today isn't in it until tomorrow, and a diversion
@@ -91,8 +96,8 @@ Tests: `python3 -I test_overhead_routes.py` (no network).
 
 - **Data** (`routes/`, `week/`, `latest.json`, `stats.json`): [Open Database License 1.0](LICENSE-ODbL.txt).
   Contains information from [adsb.lol](https://adsb.lol), which is made available under the ODbL. It's built from
-  adsb.lol's daily history ([globe_history_2026](https://github.com/adsblol/globe_history_2026)), which includes data
-  from adsb.lol's feeders and partners. The `week` branch carries its own copy of the license.
+  adsb.lol's daily history (the `globe_history_<year>` repositories of [adsblol on GitHub](https://github.com/adsblol)),
+  which includes data from adsb.lol's feeders and partners. The `week` branch carries its own copy of the license.
 - **`airports.tsv`**: from [OurAirports](https://ourairports.com/data/) (public domain).
 - **`airlines-allow.txt`**: operator codes from VRS standing data (CC0).
 - **Code**: [MIT](LICENSE).
