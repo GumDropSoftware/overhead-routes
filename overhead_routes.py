@@ -759,8 +759,8 @@ a546c9,RPA4585,KBOS,,1796425824,
   is empty for a flight still in the air at the end of the data.
 - `takeoff`, `landing`: Unix seconds. `landing` is empty for a flight still in the air at the end of the data.
 
-Same flights as the route list: airlines only, both ends heard. Ocean crossings with an unheard stretch in the middle
-are left out.
+The same flights the route list is built from (airlines only, both ends heard), plus the ones still in the air when the
+data ends. Ocean crossings with an unheard stretch in the middle are left out.
 
 License: [Open Database License 1.0](LICENSE-ODbL.txt). Contains information from [adsb.lol](https://adsb.lol), which is
 made available under the ODbL. It's built from adsb.lol's daily history
