@@ -447,11 +447,20 @@ def process_day(day, source=None):
 # ---------------------------------------------------------------- the table
 
 def read_legs(day):
+    """A day's legs, airports under the codes phones should see (RENAMED); a leg that then starts and ends at the same
+    field is left out, as the day's own run does."""
     path = day_path("legs", day, "csv.gz")
     if not os.path.exists(path):
         return None
     with gzip.open(path, "rt", newline="") as f:
-        return list(csv.DictReader(f))
+        legs = list(csv.DictReader(f))
+    kept = []
+    for leg in legs:
+        leg["origin"] = RENAMED.get(leg["origin"], leg["origin"])
+        leg["destination"] = RENAMED.get(leg["destination"], leg["destination"])
+        if leg["origin"] != leg["destination"]:
+            kept.append(leg)
+    return kept
 
 
 def median_minute(minutes):
@@ -638,9 +647,19 @@ def purge_latest():
     # rate-limits purges: one a run (nightly's), not one a push.
     try:
         purge = urllib.request.Request(f"https://purge.jsdelivr.net/gh/{REPO}@main/latest.json", headers=UA)
-        urllib.request.urlopen(purge, timeout=30).read()
+        answer = urllib.request.urlopen(purge, timeout=30).read()
     except Exception as error:  # noqa: BLE001 — jsDelivr refreshes @main within 12 h by itself
         log(f"jsDelivr purge failed: {error}")
+        return
+    # A 200 can still say the purge was throttled and not done; the later runs' purge_if_stale tries again.
+    try:
+        throttled = [path for path, result in (json.loads(answer).get("paths") or {}).items()
+                     if isinstance(result, dict) and result.get("throttled")]
+    except (ValueError, AttributeError):
+        throttled = []
+        log(f"jsDelivr purge answered: {answer[:200]!r}")
+    if throttled:
+        log(f"jsDelivr throttled the purge of {', '.join(throttled)}")
 
 
 def cdn_latest():
@@ -792,8 +811,11 @@ NOT_AIRLINES = frozenset("""
 # Line 4: air ambulance and rescue. Line 5: government, state and military flights, flight inspection. Line 6: aircraft
 # makers' test and delivery flights.
 
-# Codes legs written before 2026-12-06 may name: a duplicate of Edmonton's row, since removed from airports.tsv.
-RENAMED = {"CA-1291": "CYEG"}
+# Fields phones should see under another code, applied wherever legs are read (the table, the grade and the week).
+# CA-1291: a duplicate of Edmonton's row, removed from airports.tsv on 2026-12-06; legs written before then name it.
+# MX-2118: the air force base that shares Felipe Ángeles's field (NLU, 1.6 nm apart); airline legs landing on its end
+# were shown as "Zumpango".
+RENAMED = {"CA-1291": "CYEG", "MX-2118": "MMSM"}
 
 WEEK_README = """# Overhead: each plane's week of flights
 
@@ -922,6 +944,8 @@ def week_rows(days, allow):
                     continue
                 origin, destination = leg[column["origin"]], leg[column["destination"]]
                 origin, destination = RENAMED.get(origin, origin), RENAMED.get(destination, destination)
+                if origin == destination:
+                    continue
                 takeoff, landing = leg[column["takeoff"]], leg[column["landing"]]
                 if impossible(origin, destination, takeoff, landing, fields):
                     counts["times impossible for the distance, left out"] += 1
@@ -1147,6 +1171,9 @@ def save_traces(day, out):
 
 
 def main(argv):
+    # Commits carry the committer's UTC offset: keep the publisher's time zone out of the public history.
+    os.environ["TZ"] = "UTC"
+    time.tzset()
     if len(argv) >= 2 and argv[1] == "airlines":
         return refresh_airlines()
     if len(argv) >= 2 and argv[1] == "nightly":

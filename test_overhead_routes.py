@@ -270,6 +270,32 @@ class Table(Sandbox):
         self.assertEqual(list(r.read_json(os.path.join(self.root, "latest.json"))), ["date", "commit", "caution"])
 
 
+class Renamed(Sandbox):
+    """Fields phones see under another code: the table and the grade read old legs under the new code too."""
+
+    def test_the_table_names_the_field_phones_know(self):
+        self.legs(DAY, [
+            ["c00001", "JZA117", "CA-1291", "CYVR", ts(DAY, 14), ts(DAY, 15, 30), "0"],  # Edmonton's old duplicate
+            ["0d0001", "AMX596", "MX-2118", "MMUN", ts(DAY, 12), ts(DAY, 14), "0"],  # the base on NLU's field
+            ["0d0002", "AMX597", "MMSM", "MX-2118", ts(DAY, 15), ts(DAY, 15, 5), "0"],  # one field: no flight
+        ])
+        r.write_table(DAY, out=self.root)
+
+        def rows(airline):
+            with open(os.path.join(self.root, "routes", airline[0], f"{airline}.csv"), encoding="utf-8") as f:
+                return [row[:3] for row in list(csv.reader(f))[1:]]
+        self.assertEqual(rows("JZA"), [["JZA117", "CYEG", "CYVR"]])
+        self.assertEqual(rows("AMX"), [["AMX596", "MMSM", "MMUN"]])
+
+    def test_old_legs_grade_tonights_flights_under_the_new_code(self):
+        for n in (1, 2, 3):
+            self.legs(DAY - timedelta(days=n), [["c00001", "JZA117", "CA-1291", "CYVR", ts(DAY - timedelta(days=n), 14),
+                                                 ts(DAY - timedelta(days=n), 15, 30), "0"]])
+        self.legs(DAY, [["c00001", "JZA117", "CYEG", "CYVR", ts(DAY, 14), ts(DAY, 15, 30), "0"]])
+        graded = r.grade(DAY)
+        self.assertEqual((graded["answered"], graded["right (most days)"], graded.get("missing", 0)), (1, 1, 0))
+
+
 class Prune(Sandbox):
     def test_keeps_at_least_two_weeks_of_legs(self):
         for n in range(40):
