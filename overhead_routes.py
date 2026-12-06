@@ -409,7 +409,9 @@ def process_day(day, source=None):
                 if destination == origin:
                     counts["same field"] += 1
                     continue
-                landed = int(landing[T]) if landing else int(last[T])
+                # A plane first heard on the ground long after it was last heard in the air landed unheard: that ground
+                # report is its next taxi, hours later at times (0.7% of legs). It landed about when it went quiet.
+                landed = int(landing[T]) if landing and landing[T] - last[T] <= 900 else int(last[T])
                 rows.append((hex_id, callsign, origin, destination, takeoff, landed, int(bridged)))
                 counts["flights across an ocean gap"] += int(bridged)
                 counts["flights"] += 1

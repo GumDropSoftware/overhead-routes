@@ -6,11 +6,13 @@ repo in a temp folder and the jsDelivr purge is stubbed out).
 """
 import csv
 import gzip
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -203,6 +205,45 @@ class Prune(Sandbox):
         kept = sorted(name for name in os.listdir(os.path.join(r.WORK, "legs")))
         self.assertGreaterEqual(len(kept), 8)
         self.assertEqual(kept[0], f"{DAY - timedelta(days=15)}.csv.gz")
+
+
+class Landing(Sandbox):
+    """process_day on a two-plane archive made up here."""
+
+    def setUp(self):
+        super().setUp()
+        # name, code, size, lat, lon, -, -, -, elevation, scheduled
+        self.write("airports.tsv", "x\tKAAA\tL\t40.0\t-90.0\t\t\t\t0\t1\nx\tKBBB\tL\t41.0\t-88.0\t\t\t\t0\t1\n")
+
+    @staticmethod
+    def trace(icao, base, ground_after):
+        details = {"flight": "DAL0123 ", "category": "A3"}
+        points = [
+            [0, 40.0, -90.0, "ground", 0, 45, 0, None, details],
+            [60, 40.001, -89.999, 500, 150, 60, 0, 1500, details],
+            [300, 40.3, -89.4, 10000, 300, 60, 0, 2000, details],
+            [900, 40.6, -88.8, 20000, 420, 60, 0, 0, details],
+            [1500, 40.95, -88.05, 3000, 200, 45, 0, -1500, details],
+            [1560, 40.99, -88.01, 1000, 150, 45, 0, -800, details],
+            [1560 + ground_after, 41.0, -88.0, "ground", 10, 45, 0, None, details],
+        ]
+        return {"icao": icao, "timestamp": base, "trace": points}
+
+    def test_landing_is_when_it_went_quiet_if_heard_on_the_ground_only_later(self):
+        base = ts(DAY, 10)
+        archive = os.path.join(self.tmp, "day.tar")
+        with tarfile.open(archive, "w") as tar:
+            for icao, ground_after in (("a1b2c3", 3 * 3600), ("a1b2c4", 60)):
+                data = json.dumps(self.trace(icao, base, ground_after)).encode()
+                member = tarfile.TarInfo(f"./traces/{icao[-2:]}/trace_full_{icao}.json")
+                member.size = len(data)
+                tar.addfile(member, io.BytesIO(data))
+        r.process_day(DAY, source=archive)
+        with gzip.open(r.day_path("legs", DAY, "csv.gz"), "rt", newline="") as f:
+            legs = {leg["hex"]: leg for leg in csv.DictReader(f)}
+        self.assertEqual(legs["a1b2c3"], {"hex": "a1b2c3", "callsign": "DAL123", "origin": "KAAA", "destination": "KBBB",
+                                          "takeoff": str(base + 60), "landing": str(base + 1560), "bridged": "0"})
+        self.assertEqual(legs["a1b2c4"]["landing"], str(base + 1620))
 
 
 class PublishWeek(Sandbox):
