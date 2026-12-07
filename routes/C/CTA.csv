@@ -1,3 +1,4 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
 CTA306,KRNO,KSLC,5,2026-12-05,04:41
 CTA420,KELP,KYIP,1,2026-12-05,06:56
+CTA420,KYIP,KCOS,1,2026-12-06,20:42
