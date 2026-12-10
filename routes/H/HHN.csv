@@ -1,0 +1,5 @@
+callsign,origin,destination,days_seen,last_seen,takeoff_utc
+HHN306,EDJA,EGGW,1,2026-12-09,11:37
+HHN306,EGGW,LIPE,1,2026-12-09,15:17
+HHN909,LIPE,LIPX,1,2026-12-09,17:42
+HHN921,EDDL,EDJA,1,2026-12-09,10:12
