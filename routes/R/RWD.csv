@@ -1,2 +1,4 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
-RWD700,EBBR,LFPG,4,2026-12-08,18:39
+RWD700,EBBR,LFPG,3,2026-12-08,18:39
+RWD700,LFPG,EBBR,1,2026-12-10,09:05
+RWD701,EBBR,LFPG,1,2026-12-10,17:56
