@@ -1,5 +1,3 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
 NFA188,EDDS,ESKN,1,2026-12-09,19:16
 NFA188,EKYT,EDDS,1,2026-12-09,16:38
-NFA44,EGPH,ENGM,1,2026-12-04,11:19
-NFA44P,ENGM,EKYT,1,2026-12-04,13:45
