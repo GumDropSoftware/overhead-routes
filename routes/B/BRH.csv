@@ -1,0 +1,4 @@
+callsign,origin,destination,days_seen,last_seen,takeoff_utc
+BRH585,FAOR,FAWK,1,2026-12-12,01:54
+BRH586,FACT,FAOR,1,2026-12-12,06:35
+BRH586,FAWK,FACT,1,2026-12-12,03:15
