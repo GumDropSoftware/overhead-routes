@@ -1,3 +1,4 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
-ANS700,SCEL,SBFL,2,2026-12-08,16:39
+ANS700,SCEL,SBFL,1,2026-12-08,16:39
+ANS701,SBFL,SCEL,1,2026-12-14,19:01
 ANS702,SCEL,SAEZ,1,2026-12-08,22:31

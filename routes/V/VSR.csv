@@ -2,3 +2,4 @@ callsign,origin,destination,days_seen,last_seen,takeoff_utc
 VSR801,LBSF,LJLJ,1,2026-12-10,06:31
 VSR802,LJLJ,LBSF,1,2026-12-10,09:10
 VSR803,LBSF,EDDF,1,2026-12-10,16:31
+VSR804,EDDF,LBSF,1,2026-12-13,21:05

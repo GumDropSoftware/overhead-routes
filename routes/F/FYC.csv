@@ -1,3 +1,4 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
 FYC486,LTFJ,OSDI,1,2026-12-10,02:07
-FYC701,OSDI,OKKK,2,2026-12-12,09:10
+FYC701,OSDI,OKKK,3,2026-12-14,09:07
+FYC741,OSDI,OMSJ,1,2026-12-14,07:17
