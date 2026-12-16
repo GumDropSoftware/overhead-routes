@@ -1,4 +1,5 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
 RNA201,VNKT,VABB,1,2026-12-09,09:22
 RNA225,VNKT,VOBL,1,2026-12-10,08:36
+RNA226,VOBL,VNKT,1,2026-12-15,12:56
 RNA229,VNKT,OMDB,3,2026-12-13,17:58

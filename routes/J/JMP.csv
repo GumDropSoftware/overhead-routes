@@ -1,3 +1,4 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
 JMP900,EDVK,EDFM,1,2026-12-14,14:31
-JMP901,EDFM,LFPB,1,2026-12-14,18:00
+JMP901,EDFM,LFPB,2,2026-12-15,18:01
+JMP902,LFPB,EDFM,1,2026-12-15,14:36
