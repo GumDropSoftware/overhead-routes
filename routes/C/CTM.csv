@@ -1,4 +1,5 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
 CTM5,KHST,KMLB,1,2026-12-16,18:12
 CTM5,KMIA,KHST,1,2026-12-14,02:30
+CTM5,KMLB,LFPV,1,2026-12-17,15:13
 CTM5,LFPV,TFFF,1,2026-12-11,08:38
