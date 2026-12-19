@@ -1,2 +1,4 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
+DUB2,OMAA,LSGG,1,2026-12-18,06:13
+DUB2,OMDB,OMAA,1,2026-12-18,03:00
 DUB9,LSGG,OMDB,1,2026-12-16,11:16
