@@ -1,4 +1,5 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
+FIX4,EGLF,LIPZ,1,2026-12-20,11:52
 FIX4,LFLS,LFMN,1,2026-12-14,12:05
 FIX4,LFMN,LFLS,1,2026-12-14,10:56
 FIX4,LFMN,LFPB,1,2026-12-16,07:41
