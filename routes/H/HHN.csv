@@ -1,0 +1,4 @@
+callsign,origin,destination,days_seen,last_seen,takeoff_utc
+HHN175,EDDL,LEMG,1,2026-12-26,10:42
+HHN175,LEMG,LFLS,1,2026-12-26,15:23
+HHN175,LFLS,EDDL,1,2026-12-26,17:41
