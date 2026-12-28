@@ -1,0 +1,4 @@
+callsign,origin,destination,days_seen,last_seen,takeoff_utc
+ITI492A,LFLB,LIRQ,1,2026-12-27,12:54
+ITI70P,LFLL,LFLB,1,2026-12-27,11:39
+ITI71P,LIRQ,LFLL,1,2026-12-27,15:20

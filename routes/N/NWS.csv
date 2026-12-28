@@ -1,4 +1,5 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
+NWS2104,UMKK,UUEE,1,2026-12-27,14:42
 NWS284,UMKK,ULLI,1,2026-12-21,10:39
 NWS285,ULLI,UMKK,1,2026-12-22,13:56
 NWS59,UUEE,UWKD,2,2026-12-25,18:29

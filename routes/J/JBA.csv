@@ -1,0 +1,4 @@
+callsign,origin,destination,days_seen,last_seen,takeoff_utc
+JBA392,CYVR,KSEA,1,2026-12-27,14:22
+JBA392,KCOE,CYVR,1,2026-12-27,17:26
+JBA392,KSEA,KCOE,1,2026-12-27,16:15
