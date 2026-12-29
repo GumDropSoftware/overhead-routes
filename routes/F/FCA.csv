@@ -1,3 +1,5 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
 FCA1MA,EDNY,LHBP,1,2026-12-26,11:08
+FCA1MA,EGSS,LEBL,1,2026-12-28,12:59
+FCA1MA,LFLS,EGSS,1,2026-12-28,10:31
 FCA1MA,LTBA,LFLS,1,2026-12-27,08:39
