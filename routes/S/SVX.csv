@@ -1,2 +1,4 @@
 callsign,origin,destination,days_seen,last_seen,takeoff_utc
 SVX42,PAEN,PANC,1,2026-12-24,04:46
+SVX42,PANC,PAKN,1,2026-12-30,16:13
+SVX43,PANC,PAKN,1,2026-12-30,16:48
